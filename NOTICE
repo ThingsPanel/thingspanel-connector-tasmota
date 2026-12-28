@@ -1,0 +1,1 @@
+ThingsPanel first-party code, Apache-2.0. Generated from official ThingsPanel Connector Kit service-go template. SDK v1.1.0 is a separate dependency; original SDK license scope must be preserved. MQTT Paho, mochi broker (test only), and transitive dependencies retain their own licenses. Third party protocol documentation is used as factual reference only.
