@@ -4,9 +4,9 @@ metadata:
   name: tasmota
   displayName: "tasmota MQTT 设备接入"
   connectorKey: tasmota
-  version: "1.0.0"
+  version: "1.0.1"
 spec:
-  image: ghcr.io/thingspanel/thingspanel-connector-tasmota:v1.0.0
+  image: ghcr.io/thingspanel/thingspanel-connector-tasmota:v1.0.1
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/tasmota/"
@@ -15,6 +15,8 @@ spec:
   additionalInfo:
     integration_kind: service_access
   envVars:
+    MQTT_SOURCE_BROKER: ""
+    MQTT_SOURCE_ALLOWED_PREFIXES: ""
     LOG_LEVEL: "info"
     SERVICE_SYNC_INTERVAL: "60s"
   resources:

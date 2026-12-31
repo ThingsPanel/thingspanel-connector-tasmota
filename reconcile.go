@@ -59,6 +59,10 @@ func reconcileOnce(ctx context.Context, platform *sdk.PlatformClient, h *handler
 	current, tokens := h.snapshot()
 	for _, access := range accesses {
 		voucher := parseMap(access["voucher"])
+		scope := ""
+		if tenant, accessID := value(access, "tenant_id"), value(access, "id"); tenant != "" && accessID != "" {
+			scope = marshal([]string{tenant, accessID})
+		}
 		devices, _ := access["devices"].([]any)
 		for _, item := range devices {
 			dev, ok := item.(map[string]any)
@@ -84,9 +88,9 @@ func reconcileOnce(ctx context.Context, platform *sdk.PlatformClient, h *handler
 			deviceVoucher := parseMap(dev["voucher"])
 			token, _ := deviceVoucher["username"].(string)
 			if old, ok := current[id]; !ok || tokens[id] != token {
-				err = h.OnDeviceAdd(ctx, sdk.DeviceAddRequest{DeviceID: id, DeviceConfig: cfg, AccessToken: token})
-			} else if !sameConfig(old, cfg) {
-				err = h.OnConfigUpdate(ctx, sdk.ConfigUpdateRequest{DeviceID: id, DeviceConfig: cfg})
+				err = h.applyDeviceAdd(sdk.DeviceAddRequest{DeviceID: id, DeviceConfig: cfg, AccessToken: token}, scope)
+			} else if !sameConfig(old, scopedConfig(cfg, scope)) {
+				err = h.applyConfigUpdate(sdk.ConfigUpdateRequest{DeviceID: id, DeviceConfig: cfg}, scope)
 			} else {
 				err = nil
 			}

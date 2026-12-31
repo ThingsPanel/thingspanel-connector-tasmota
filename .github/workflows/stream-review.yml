@@ -1,0 +1,26 @@
+name: Tasmota continuous MQTT candidate
+on:
+  push:
+    branches: ['review/continuous-telemetry-v101']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.12'
+          cache: false
+      - run: go mod verify && go test -race -count=1 -v ./... && go vet ./...
+      - run: CGO_ENABLED=0 go build -mod=readonly -trimpath -o /tmp/tasmota-review .
