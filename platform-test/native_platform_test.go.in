@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	broker "github.com/mochi-mqtt/server/v2"
+	"github.com/mochi-mqtt/server/v2/hooks/auth"
+	"github.com/mochi-mqtt/server/v2/listeners"
+	sdk "github.com/thingspanel/device-connector-sdk-go"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestTasmotaPlatformWire(t *testing.T) {
+	native, dir := os.Getenv("TASMOTA_REVIEW_BROKER"), os.Getenv("TASMOTA_REVIEW_DIR")
+	if native == "" || dir == "" {
+		t.Fatal("isolated fixture required")
+	}
+	l, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	address := l.Addr().String()
+	l.Close()
+	b := broker.New(nil)
+	if e = b.AddHook(new(auth.AllowHook), nil); e != nil {
+		t.Fatal(e)
+	}
+	if e = b.AddListener(listeners.NewTCP(listeners.Config{ID: "tasmota-source-fixture", Address: address})); e != nil {
+		t.Fatal(e)
+	}
+	if e = b.Serve(); e != nil {
+		t.Fatal(e)
+	}
+	defer b.Close()
+	uri := "tcp://" + address
+	t.Setenv("MQTT_SOURCE_BROKER", uri)
+	t.Setenv("MQTT_SOURCE_ALLOWED_PREFIXES", "tasmota")
+	p := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(uri).SetClientID("tasmota-fixture"))
+	tok := p.Connect()
+	if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
+		t.Fatal("source connect")
+	}
+	defer p.Disconnect(0)
+	send := func(topic string, id, value int, retain bool) {
+		tok := p.Publish(topic, 1, retain, fmt.Sprintf(`{"Temperature":%d,"Humidity":0}`, value))
+		if !tok.WaitTimeout(3*time.Second) || tok.Error() != nil {
+			t.Fatal("publish source")
+		}
+	}
+	p.Publish("tasmota/discovery/AB12/config", 1, true, `{"t":"lamp","ft":"%prefix%/%topic%/"}`).WaitTimeout(3 * time.Second)
+	p.Publish("tasmota/discovery/CD34/config", 1, true, `{"t":"neighbor","ft":"%prefix%/%topic%/"}`).WaitTimeout(3 * time.Second)
+	send("tele/lamp/SENSOR", 17, 99, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := newHandler(sdk.ConnectorInfo{MQTTBroker: native})
+	cfg := map[string]any{"topic_prefix": "tasmota", "sample_seconds": float64(4), "offline_after_seconds": float64(30)}
+	// Trigger a single synthetic discovery sample after the subscription is established.
+	go func() {
+		time.Sleep(time.Second)
+		p.Publish("tele/lamp/SENSOR", 1, false, `{"Temperature":20,"Humidity":0}`).WaitTimeout(3 * time.Second)
+	}()
+	discovered, e := h.ListDevices(ctx, sdk.DeviceListRequest{Voucher: marshal(cfg), Page: 1, PageSize: 10})
+	if e != nil || discovered.Total != 2 || len(discovered.List) != 2 {
+		t.Fatalf("discovery failed %v %v", discovered, e)
+	}
+	var pc map[string]any
+	var external string
+	for _, d := range discovered.List {
+		candidate := parseMap(d.ProtocolConfig)
+		if candidate["remote_id"] == "AB12" {
+			pc = candidate
+			external = d.DeviceNumber
+		}
+	}
+	if pc == nil {
+		t.Fatal("missing target identity")
+	}
+	if pc["remote_id"] != "AB12" || external != deviceNumber("tasmota/AB12") {
+		t.Fatal("identity changed")
+	}
+	cfg["remote_id"] = pc["remote_id"]
+	cfg["device_number"] = pc["device_number"]
+	if e = h.OnDeviceAdd(ctx, sdk.DeviceAddRequest{DeviceID: "tasmota-review-device", DeviceConfig: cfg, AccessToken: "voucher-tasmota-review-device"}); e != nil {
+		t.Fatal(e)
+	}
+	go h.runTelemetry(ctx)
+	phase := func(i int) {
+		if e := os.WriteFile(filepath.Join(dir, fmt.Sprintf("phase-%d", i)), []byte("ready"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		deadline := time.Now().Add(45 * time.Second)
+		for {
+			if _, e := os.Stat(filepath.Join(dir, fmt.Sprintf("ack-%d", i))); e == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("phase %d backend did not acknowledge", i)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	time.Sleep(2 * time.Second)
+	send("tele/lamp/SENSOR", 17, 20, false)
+	time.Sleep(2 * time.Second)
+	phase(0)
+	// Quiet gap longer than the old configured snapshot. Freshness/history must remain unchanged.
+	time.Sleep(7 * time.Second)
+	send("tele/neighbor/SENSOR", 18, 89, false)
+	send("external/tele/lamp/SENSOR", 17, 88, false)
+	time.Sleep(2 * time.Second)
+	phase(1)
+	send("tele/lamp/SENSOR", 17, 37, false)
+	time.Sleep(2 * time.Second)
+	phase(2)
+	time.Sleep(32 * time.Second)
+	phase(3)
+	send("tele/lamp/SENSOR", 17, 42, false)
+	time.Sleep(2 * time.Second)
+	phase(4)
+	if e = h.OnDeviceDelete(ctx, sdk.DeviceDeleteRequest{DeviceID: "tasmota-review-device"}); e != nil {
+		t.Fatal(e)
+	}
+	send("tele/lamp/SENSOR", 17, 43, false)
+	time.Sleep(4 * time.Second)
+	phase(5)
+}
